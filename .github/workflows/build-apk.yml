@@ -50,27 +50,6 @@ jobs:
           echo "Proyek Android ditemukan di: $PROJECT_DIR"
           echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
 
-      - name: Inspect AudioDspEngine.kt
-        working-directory: ${{ steps.find_project.outputs.dir }}
-        run: |
-          TARGET="app/src/main/java/com/sounddeckpro/mixer/audio/AudioDspEngine.kt"
-          if [ ! -f "$TARGET" ]; then
-            TARGET=$(find . -name "AudioDspEngine.kt" | head -n 1)
-          fi
-          if [ -n "$TARGET" ] && [ -f "$TARGET" ]; then
-            echo "=== File: $TARGET ==="
-            echo "=== Baris 1-35 (imports) ==="
-            nl -ba "$TARGET" | sed -n '1,35p'
-            echo "=== Baris 220-290 ==="
-            nl -ba "$TARGET" | sed -n '220,290p'
-            echo "=== Referensi DynamicsProcessing / inputGain ==="
-            grep -n -E "DynamicsProcessing|setInputGain|inputGain" "$TARGET" || true
-          else
-            echo "File AudioDspEngine.kt tidak ditemukan."
-          fi
-          echo "=== Cek SDK versions ==="
-          grep -rn -E "compileSdk|minSdk|targetSdk" app/build.gradle* 2>/dev/null || true
-
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -93,6 +72,118 @@ jobs:
           else
             echo "Warning: sdkmanager tidak ditemukan, melanjutkan dengan SDK bawaan runner."
           fi
+
+      - name: Fix DynamicsProcessing call in AudioDspEngine.kt
+        working-directory: ${{ steps.find_project.outputs.dir }}
+        run: |
+          python3 - <<'PYEOF'
+          import os, re, subprocess
+
+          target = "app/src/main/java/com/sounddeckpro/mixer/audio/AudioDspEngine.kt"
+          if not os.path.isfile(target):
+              for root, _, files in os.walk("."):
+                  if "AudioDspEngine.kt" in files:
+                      target = os.path.join(root, "AudioDspEngine.kt")
+                      break
+
+          print(f"Target file: {target}")
+          with open(target, "r", encoding="utf-8") as f:
+              content = f.read()
+
+          sdk_dir = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or "/usr/local/lib/android/sdk"
+          jar_path = os.path.join(sdk_dir, "platforms", "android-34", "android.jar")
+          if not os.path.isfile(jar_path):
+              platforms_dir = os.path.join(sdk_dir, "platforms")
+              if os.path.isdir(platforms_dir):
+                  candidates = sorted(
+                      os.path.join(platforms_dir, d, "android.jar")
+                      for d in os.listdir(platforms_dir)
+                      if os.path.isfile(os.path.join(platforms_dir, d, "android.jar"))
+                  )
+                  if candidates:
+                      jar_path = candidates[-1]
+
+          dp_methods = ""
+          ch_methods = ""
+          if os.path.isfile(jar_path):
+              print(f"Inspecting: {jar_path}")
+              dp_methods = subprocess.run(
+                  ["javap", "-public", "-cp", jar_path, "android.media.audiofx.DynamicsProcessing"],
+                  capture_output=True, text=True
+              ).stdout
+              print("=== Method Gain/Channel di DynamicsProcessing ===")
+              for line in dp_methods.splitlines():
+                  if "Gain" in line or "Channel" in line or "channel" in line:
+                      print(line.strip())
+
+              ch_methods = subprocess.run(
+                  ["javap", "-public", "-cp", jar_path, "android.media.audiofx.DynamicsProcessing$Channel"],
+                  capture_output=True, text=True
+              ).stdout
+              print("=== Method di DynamicsProcessing$Channel ===")
+              for line in ch_methods.splitlines():
+                  if "Gain" in line or "Channel" in line or "input" in line.lower():
+                      print(line.strip())
+          else:
+              print(f"WARNING: android.jar tidak ditemukan di {sdk_dir}/platforms")
+
+          m_direct = re.search(r"public\s+void\s+(set\w*InputGain\w*)\(\s*int\s*,\s*float\s*\)\s*;", dp_methods)
+          has_get_ch = re.search(r"public\s+android\.media\.audiofx\.DynamicsProcessing[\.\$]Channel\s+getChannelByChannelIndex\(\s*int\s*\)\s*;", dp_methods)
+          has_set_ch = re.search(r"public\s+void\s+setChannelTo\(\s*int\s*,\s*android\.media\.audiofx\.DynamicsProcessing[\.\$]Channel\s*\)\s*;", dp_methods)
+          has_ch_set_gain = re.search(r"public\s+void\s+setInputGain\(\s*float\s*\)\s*;", ch_methods)
+
+          pattern = re.compile(
+              r"([ \t]*)dp\.setInputGain[bB]yChannelIndex\(0,\s*baseGain\s*\+\s*leftAtten\)[ \t]*\r?\n"
+              r"[ \t]*dp\.setInputGain[bB]yChannelIndex\(1,\s*baseGain\s*\+\s*rightAtten\)[ \t]*"
+          )
+
+          if not pattern.search(content):
+              print("WARNING: Pola 2 baris tidak cocok, melakukan fallback per-baris.")
+              if m_direct:
+                  fn = m_direct.group(1)
+                  print(f"Mengganti nama method menjadi: {fn}")
+                  content = re.sub(r"setInputGain[bB]yChannelIndex", fn, content)
+              else:
+                  print("Menggunakan fallback setInputGainAllChannelsTo(baseGain)")
+                  content = re.sub(r"[ \t]*dp\.setInputGain[bB]yChannelIndex\(0,[^\r\n]*\)", "dp.setInputGainAllChannelsTo(baseGain)", content)
+                  content = re.sub(r"[ \t]*dp\.setInputGain[bB]yChannelIndex\(1,[^\r\n]*\)\r?\n?", "", content)
+          else:
+              if m_direct:
+                  fn = m_direct.group(1)
+                  print(f"PATCH 1: Menggunakan method langsung {fn}(int, float)")
+                  content = pattern.sub(
+                      lambda m: f"{m.group(1)}dp.{fn}(0, baseGain + leftAtten)\n{m.group(1)}dp.{fn}(1, baseGain + rightAtten)",
+                      content
+                  )
+              elif has_get_ch and has_set_ch and has_ch_set_gain:
+                  print("PATCH 2: Menggunakan getChannelByChannelIndex + setInputGain + setChannelTo")
+                  content = pattern.sub(
+                      lambda m: (
+                          f"{m.group(1)}val ch0 = dp.getChannelByChannelIndex(0)\n"
+                          f"{m.group(1)}ch0.setInputGain(baseGain + leftAtten)\n"
+                          f"{m.group(1)}dp.setChannelTo(0, ch0)\n"
+                          f"{m.group(1)}val ch1 = dp.getChannelByChannelIndex(1)\n"
+                          f"{m.group(1)}ch1.setInputGain(baseGain + rightAtten)\n"
+                          f"{m.group(1)}dp.setChannelTo(1, ch1)"
+                      ),
+                      content
+                  )
+              else:
+                  print("PATCH 3 (Fallback): Menggunakan setInputGainAllChannelsTo(baseGain)")
+                  content = pattern.sub(
+                      lambda m: f"{m.group(1)}dp.setInputGainAllChannelsTo(baseGain)",
+                      content
+                  )
+
+          with open(target, "w", encoding="utf-8") as f:
+              f.write(content)
+
+          print("=== Verifikasi sekitar baris 257-282 ===")
+          with open(target, "r", encoding="utf-8") as f:
+              for idx, line in enumerate(f, 1):
+                  if 257 <= idx <= 282:
+                      print(f"{idx}: {line}", end="")
+          PYEOF
 
       - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
