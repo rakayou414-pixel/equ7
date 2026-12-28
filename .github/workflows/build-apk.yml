@@ -1,4 +1,4 @@
-name: Build SoundDeck Pro APK
+name: Build SoundDeck Pro Ultimate APK
 
 on:
   push:
@@ -39,31 +39,26 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0"
 
-      - name: Static Sanity Check (Kotlin & DynamicsProcessing API)
+      - name: Static Sanity Check (Kotlin & SDK API)
         run: |
-          echo "Checking DynamicsProcessing setInputGainbyChannelIndex casing..."
+          echo "Memeriksa casing API DynamicsProcessing..."
           if grep -rn "setInputGainByChannelIndex" app/src/main/java/; then
-            echo "ERROR: Found wrong casing setInputGainByChannelIndex (must be setInputGainbyChannelIndex)."
+            echo "ERROR: Ditemukan casing salah pada API input gain channel."
             exit 1
           fi
-          echo "Kotlin static check passed."
+          echo "Static sanity check lulus."
 
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon --stacktrace
 
-      - name: Locate & verify APK
+      - name: Verify APK Output
         run: |
           ls -lh app/build/outputs/apk/debug/app-debug.apk
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SoundDeckPro-v7-APK
+          name: SoundDeckPro-Ultimate-v8-APK
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
           retention-days: 30
-     tag_name: build-${{ github.run_number }}
-          name: "APK Build #${{ github.run_number }}"
-          files: output_apk/*.apk
-          generate_release_notes: false
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
