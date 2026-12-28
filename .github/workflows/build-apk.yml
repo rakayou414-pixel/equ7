@@ -19,18 +19,30 @@ jobs:
       - name: Extract ZIP and locate Android project
         id: find_project
         run: |
-          if [ -f "equalizer.zip" ]; then
-            echo "Mengekstrak equalizer.zip..."
+          echo "=== Isi direktori root repositori ==="
+          ls -la
+
+          ZIP_FILE=$(find . -maxdepth 3 -iname "equalizer*.zip" -not -path "./.git/*" -not -path "./.github/*" | head -n 1)
+          if [ -z "$ZIP_FILE" ]; then
+            ZIP_FILE=$(find . -maxdepth 3 -iname "*.zip" -not -path "./.git/*" -not -path "./.github/*" | head -n 1)
+          fi
+
+          if [ -n "$ZIP_FILE" ]; then
+            echo "File ZIP ditemukan: $ZIP_FILE"
+            rm -rf project_src
             mkdir -p project_src
-            unzip -o -q equalizer.zip -d project_src
+            unzip -o -q "$ZIP_FILE" -d project_src
             SEARCH_DIR="project_src"
           else
+            echo "Tidak ada file .zip ditemukan, mencari langsung di repositori..."
             SEARCH_DIR="."
           fi
 
-          SETTINGS_FILE=$(find "$SEARCH_DIR" -maxdepth 4 -not -path "*/__MACOSX/*" \( -name "settings.gradle" -o -name "settings.gradle.kts" \) | head -n 1)
+          SETTINGS_FILE=$(find "$SEARCH_DIR" -not -path "./.git/*" -not -path "*/__MACOSX/*" \( -name "settings.gradle" -o -name "settings.gradle.kts" \) | head -n 1)
           if [ -z "$SETTINGS_FILE" ]; then
             echo "Error: settings.gradle / settings.gradle.kts tidak ditemukan!"
+            echo "=== Struktur file yang tersedia ==="
+            find "$SEARCH_DIR" -maxdepth 4 -not -path "./.git/*" -not -path "*/__MACOSX/*"
             exit 1
           fi
 
@@ -69,6 +81,7 @@ jobs:
 
       - name: Collect APK file
         run: |
+          rm -rf output_apk
           mkdir -p output_apk
           find "${{ steps.find_project.outputs.dir }}" -path "*/build/outputs/apk/debug/*.apk" -exec cp {} output_apk/ \;
           ls -la output_apk/
@@ -92,4 +105,3 @@ jobs:
           generate_release_notes: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          
