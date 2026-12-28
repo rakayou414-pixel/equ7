@@ -50,7 +50,7 @@ jobs:
                 if [ "$RC" -eq 1 ]; then
                   echo "Ekstrak selesai dengan warning ringan (exit code 1), melanjutkan..."
                 else
-                  echo "::error::Gagal mengekstrak $ZIP_PATH (exit code $RC)."
+                  echo "::error::Gagal mengekstrak $ZIP_PATH (exit code$RC)."
                   exit "$RC"
                 fi
               fi
@@ -88,8 +88,9 @@ jobs:
           if [ -z "$ANDROID_HOME" ]; then
             export ANDROID_HOME="$ANDROID_SDK_ROOT"
           fi
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" > /dev/null
+          echo "Android SDK Platform 34 siap."
 
       - name: Static Sanity Check (Kotlin & SDK API)
         working-directory: ${{ steps.find_project.outputs.project_dir }}
@@ -111,24 +112,52 @@ jobs:
           fi
           echo "Static sanity check lulus."
 
-      - name: Print Error Source Lines (Debug)
+      - name: Print Remaining 2 Files & Check DynamicsProcessing API
         working-directory: ${{ steps.find_project.outputs.project_dir }}
         shell: bash
         run: |
-          echo "=== AiMixAdvisor.kt (245-285) ==="
-          nl -ba app/src/main/java/com/sounddeckpro/mixer/ai/AiMixAdvisor.kt | sed -n '245,285p'
-          echo "=== AudioDspEngine.kt (130-160) ==="
-          nl -ba app/src/main/java/com/sounddeckpro/mixer/dsp/AudioDspEngine.kt | sed -n '130,160p'
-          echo "=== AudioDspEngine.kt (grep DynamicsProcessing) ==="
-          grep -n "DynamicsProcessing" app/src/main/java/com/sounddeckpro/mixer/dsp/AudioDspEngine.kt || true
-          echo "=== MixerStateHub.kt (1-75) ==="
-          nl -ba app/src/main/java/com/sounddeckpro/mixer/state/MixerStateHub.kt | sed -n '1,75p'
-          echo "=== AiSettingsTab.kt (205-240) ==="
-          nl -ba app/src/main/java/com/sounddeckpro/mixer/ui/tabs/AiSettingsTab.kt | sed -n '205,240p'
-          echo "=== MixerViewModel.kt (305-370) ==="
-          nl -ba app/src/main/java/com/sounddeckpro/mixer/vm/MixerViewModel.kt | sed -n '305,370p'
-          echo "=== MixerViewModel.kt (555-580) ==="
-          nl -ba app/src/main/java/com/sounddeckpro/mixer/vm/MixerViewModel.kt | sed -n '555,580p'
+          if [ -z "$ANDROID_HOME" ]; then
+            export ANDROID_HOME="$ANDROID_SDK_ROOT"
+          fi
+          OUT_FILE="/tmp/missing_lines.txt"
+          {
+            echo "=== DynamicsProcessing InputGain (SDK 34 android.jar) ==="
+            javap -cp "$ANDROID_HOME/platforms/android-34/android.jar" android.media.audiofx.DynamicsProcessing | grep -i "inputgain" || echo "Tidak ditemukan"
+
+            echo ""
+            echo "=== AiSettingsTab.kt (210-238) ==="
+            nl -ba app/src/main/java/com/sounddeckpro/mixer/ui/tabs/AiSettingsTab.kt | sed -n '210,238p'
+
+            echo ""
+            echo "=== Definisi Composable di baris 220-221 ==="
+            sed -n '220,221p' app/src/main/java/com/sounddeckpro/mixer/ui/tabs/AiSettingsTab.kt | grep -oE '[A-Z][A-Za-z0-9_]*[[:space:]]*\(' | tr -d ' (' | sort -u | while read -r FN; do
+              if [ -n "$FN" ]; then
+                grep -rn -A 12 -E "fun[[:space:]]+${FN}[[:space:]]*\(" app/src/main/java/ || true
+              fi
+            done | head -n 40
+
+            echo ""
+            echo "=== MixerViewModel.kt (308-322) ==="
+            nl -ba app/src/main/java/com/sounddeckpro/mixer/vm/MixerViewModel.kt | sed -n '308,322p'
+
+            echo ""
+            echo "=== MixerViewModel.kt (345-366) ==="
+            nl -ba app/src/main/java/com/sounddeckpro/mixer/vm/MixerViewModel.kt | sed -n '345,366p'
+
+            echo ""
+            echo "=== MixerViewModel.kt (558-576) ==="
+            nl -ba app/src/main/java/com/sounddeckpro/mixer/vm/MixerViewModel.kt | sed -n '558,576p'
+          } > "$OUT_FILE"
+
+          cat "$OUT_FILE"
+
+          {
+            echo "### Sisa Baris Error & Signature SDK 34"
+            echo '```text'
+            cat "$OUT_FILE"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
           exit 1
 
       - name: Build Debug APK
@@ -155,4 +184,3 @@ jobs:
           path: ${{ steps.find_project.outputs.project_dir }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
-          
