@@ -50,15 +50,26 @@ jobs:
           echo "Proyek Android ditemukan di: $PROJECT_DIR"
           echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
 
-      - name: Fix typo in Kotlin source
+      - name: Inspect AudioDspEngine.kt
         working-directory: ${{ steps.find_project.outputs.dir }}
         run: |
-          find app/src -name "*.kt" -exec sed -i 's/setInputGainbyChannelIndex/setInputGainByChannelIndex/g' {} +
           TARGET="app/src/main/java/com/sounddeckpro/mixer/audio/AudioDspEngine.kt"
-          if [ -f "$TARGET" ]; then
-            echo "Verifikasi baris di $TARGET:"
-            grep -n "setInputGainByChannelIndex" "$TARGET" || true
+          if [ ! -f "$TARGET" ]; then
+            TARGET=$(find . -name "AudioDspEngine.kt" | head -n 1)
           fi
+          if [ -n "$TARGET" ] && [ -f "$TARGET" ]; then
+            echo "=== File: $TARGET ==="
+            echo "=== Baris 1-35 (imports) ==="
+            nl -ba "$TARGET" | sed -n '1,35p'
+            echo "=== Baris 220-290 ==="
+            nl -ba "$TARGET" | sed -n '220,290p'
+            echo "=== Referensi DynamicsProcessing / inputGain ==="
+            grep -n -E "DynamicsProcessing|setInputGain|inputGain" "$TARGET" || true
+          else
+            echo "File AudioDspEngine.kt tidak ditemukan."
+          fi
+          echo "=== Cek SDK versions ==="
+          grep -rn -E "compileSdk|minSdk|targetSdk" app/build.gradle* 2>/dev/null || true
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
