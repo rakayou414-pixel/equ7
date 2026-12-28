@@ -111,6 +111,26 @@ jobs:
           fi
           echo "Static sanity check lulus."
 
+      - name: Print Error Source Lines (Debug)
+        working-directory: ${{ steps.find_project.outputs.project_dir }}
+        shell: bash
+        run: |
+          echo "=== AiMixAdvisor.kt (245-285) ==="
+          nl -ba app/src/main/java/com/sounddeckpro/mixer/ai/AiMixAdvisor.kt | sed -n '245,285p'
+          echo "=== AudioDspEngine.kt (130-160) ==="
+          nl -ba app/src/main/java/com/sounddeckpro/mixer/dsp/AudioDspEngine.kt | sed -n '130,160p'
+          echo "=== AudioDspEngine.kt (grep DynamicsProcessing) ==="
+          grep -n "DynamicsProcessing" app/src/main/java/com/sounddeckpro/mixer/dsp/AudioDspEngine.kt || true
+          echo "=== MixerStateHub.kt (1-75) ==="
+          nl -ba app/src/main/java/com/sounddeckpro/mixer/state/MixerStateHub.kt | sed -n '1,75p'
+          echo "=== AiSettingsTab.kt (205-240) ==="
+          nl -ba app/src/main/java/com/sounddeckpro/mixer/ui/tabs/AiSettingsTab.kt | sed -n '205,240p'
+          echo "=== MixerViewModel.kt (305-370) ==="
+          nl -ba app/src/main/java/com/sounddeckpro/mixer/vm/MixerViewModel.kt | sed -n '305,370p'
+          echo "=== MixerViewModel.kt (555-580) ==="
+          nl -ba app/src/main/java/com/sounddeckpro/mixer/vm/MixerViewModel.kt | sed -n '555,580p'
+          exit 1
+
       - name: Build Debug APK
         working-directory: ${{ steps.find_project.outputs.project_dir }}
         shell: bash
@@ -135,3 +155,4 @@ jobs:
           path: ${{ steps.find_project.outputs.project_dir }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
+          
