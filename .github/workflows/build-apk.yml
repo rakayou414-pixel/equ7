@@ -25,14 +25,42 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Find Gradle Project Directory
+      - name: Extract ZIP & Find Gradle Project Directory
         id: find_project
         shell: bash
         run: |
-          SETTINGS_FILE=$(find . -maxdepth 4 \( -name "settings.gradle" -o -name "settings.gradle.kts" \) -not -path "*/.*" | awk -F/ '{print NF, $0}' | sort -n | sed -n '1p' | cut -d' ' -f2-)
+          SETTINGS_FILE=$(find . -maxdepth 5 \( -name "settings.gradle" -o -name "settings.gradle.kts" \) -not -path "*/.*" | awk -F/ '{print NF, $0}' | sort -n | sed -n '1p' | cut -d' ' -f2-)
 
           if [ -z "$SETTINGS_FILE" ]; then
-            echo "::error::File settings.gradle atau settings.gradle.kts tidak ditemukan di repositori."
+            ZIP_PATH=""
+            if [ -f "./ultimate-v8.zip" ]; then
+              ZIP_PATH="./ultimate-v8.zip"
+            else
+              ZIP_PATH=$(find . -maxdepth 2 -name "*.zip" -not -path "./.git/*" | head -n 1)
+            fi
+
+            if [ -n "$ZIP_PATH" ]; then
+              echo "Ditemukan $ZIP_PATH, mengekstrak ke folder _extracted..."
+              rm -rf _extracted
+              mkdir -p _extracted
+              if unzip -oq "$ZIP_PATH" -d _extracted; then
+                echo "Ekstrak selesai."
+              else
+                RC=$?
+                if [ "$RC" -eq 1 ]; then
+                  echo "Ekstrak selesai dengan warning ringan (exit code 1), melanjutkan..."
+                else
+                  echo "::error::Gagal mengekstrak $ZIP_PATH (exit code $RC)."
+                  exit "$RC"
+                fi
+              fi
+            fi
+
+            SETTINGS_FILE=$(find . -maxdepth 5 \( -name "settings.gradle" -o -name "settings.gradle.kts" \) -not -path "*/.*" | awk -F/ '{print NF, $0}' | sort -n | sed -n '1p' | cut -d' ' -f2-)
+          fi
+
+          if [ -z "$SETTINGS_FILE" ]; then
+            echo "::error::File settings.gradle atau settings.gradle.kts tidak ditemukan."
             echo "Struktur file saat ini:"
             find . -maxdepth 4 -not -path "./.git/*"
             exit 1
