@@ -56,8 +56,22 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Configure Android SDK (Use Preinstalled)
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "Menggunakan Android SDK di: $SDK_DIR"
+
+          SDKMANAGER=$(command -v sdkmanager || find "$SDK_DIR/cmdline-tools" -name "sdkmanager" 2>/dev/null | sort -V | tail -n 1)
+          if [ -n "$SDKMANAGER" ] && [ -x "$SDKMANAGER" ]; then
+            echo "Menerima lisensi Android SDK dengan: $SDKMANAGER"
+            set +o pipefail
+            yes | "$SDKMANAGER" --licenses > /dev/null || true
+            set -o pipefail
+          else
+            echo "Warning: sdkmanager tidak ditemukan, melanjutkan dengan SDK bawaan runner."
+          fi
 
       - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
@@ -67,7 +81,9 @@ jobs:
       - name: Configure local.properties
         working-directory: ${{ steps.find_project.outputs.dir }}
         run: |
-          echo "sdk.dir=${ANDROID_HOME:-$ANDROID_SDK_ROOT}" > local.properties
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "sdk.dir=$SDK_DIR" > local.properties
+          cat local.properties
 
       - name: Build Debug APK
         working-directory: ${{ steps.find_project.outputs.dir }}
@@ -105,3 +121,4 @@ jobs:
           generate_release_notes: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          
