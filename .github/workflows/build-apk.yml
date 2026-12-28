@@ -77,6 +77,170 @@ jobs:
             echo "has_gradlew=false" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Auto-Patch Kotlin Errors
+        working-directory: ${{ steps.find_project.outputs.project_dir }}
+        shell: bash
+        run: |
+          python3 - <<'PYEOF'
+          from pathlib import Path
+          import os
+          import re
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+
+          def write_summary(title, content):
+              if summary_path:
+                  with open(summary_path, "a", encoding="utf-8") as sf:
+                      sf.write(f"### {title}\n```text\n{content}\n```\n\n")
+
+          # 1. Fix AiMixAdvisor.kt
+          p1 = Path("app/src/main/java/com/sounddeckpro/mixer/ai/AiMixAdvisor.kt")
+          t1 = p1.read_text(encoding="utf-8")
+
+          old_255 = '"Perintah khusus user: "$userCommand""'
+          new_255 = r'"Perintah khusus user: \"$userCommand\""'
+          assert old_255 in t1, "Baris 255 AiMixAdvisor.kt tidak cocok"
+          t1 = t1.replace(old_255, new_255, 1)
+
+          old_277 = '"{"presetName":"nama singkat","moodTag":"genre/karakter","summary":"penjelasan singkat bahasa Indonesia","eqBandsDb":[0,0,0,0,0,0,0,0,0,0],"preAmpDb":0,"bassDb":0,"midDb":0,"trebleDb":0,"subBassDb":0,"punchDb":0,"warmthDb":0,"presenceDb":0,"clarityDb":0,"airDb":0,"harmonicDrive":0,"bassBoostStrength":0,"stereoWidthPercent":0,"spatialDepthPercent":0,"loudnessPercent":0,"volumeBoostDb":0,"lowCutHz":0,"compressorThresholdDb":-18,"compressorRatio":2.8,"limiterCeilingDb":-1.8,"reverbMode":"OFF","riskFlags":[]}"'
+          new_277 = '"' + old_277[1:-1].replace('"', r'\"') + '"'
+          assert old_277 in t1, "Baris 277 AiMixAdvisor.kt tidak cocok"
+          t1 = t1.replace(old_277, new_277, 1)
+
+          t1 = t1.replace('.joinToString("\r\n")', '.joinToString("\\n")')
+          t1 = t1.replace('.joinToString("\n")', '.joinToString("\\n")')
+          p1.write_text(t1, encoding="utf-8")
+          print("[OK] AiMixAdvisor.kt diperbaiki.")
+
+          # 2. Fix AudioDspEngine.kt (API resmi SDK 34: setInputGainbyChannel)
+          p2 = Path("app/src/main/java/com/sounddeckpro/mixer/dsp/AudioDspEngine.kt")
+          t2 = p2.read_text(encoding="utf-8")
+          c2 = t2.count("setInputGainbyChannelIndex(")
+          assert c2 > 0, "setInputGainbyChannelIndex tidak ditemukan di AudioDspEngine.kt"
+          t2 = t2.replace("setInputGainbyChannelIndex(", "setInputGainbyChannel(")
+          p2.write_text(t2, encoding="utf-8")
+          print(f"[OK] AudioDspEngine.kt diperbaiki ({c2}x -> setInputGainbyChannel).")
+
+          # 3. Fix MixerStateHub.kt (tambah import updateAndGet)
+          p3 = Path("app/src/main/java/com/sounddeckpro/mixer/state/MixerStateHub.kt")
+          t3 = p3.read_text(encoding="utf-8")
+          if "import kotlinx.coroutines.flow.updateAndGet" not in t3:
+              assert "import kotlinx.coroutines.flow.update" in t3, "Import update tidak ditemukan di MixerStateHub.kt"
+              t3 = t3.replace(
+                  "import kotlinx.coroutines.flow.update",
+                  "import kotlinx.coroutines.flow.update\nimport kotlinx.coroutines.flow.updateAndGet",
+                  1,
+              )
+              p3.write_text(t3, encoding="utf-8")
+              print("[OK] MixerStateHub.kt diperbaiki.")
+          else:
+              print("[SKIP] MixerStateHub.kt sudah lengkap.")
+
+          # 4. Fix AiSettingsTab.kt (urutkan parameter ConsoleToggleButton)
+          p4 = Path("app/src/main/java/com/sounddeckpro/mixer/ui/tabs/AiSettingsTab.kt")
+          t4 = p4.read_text(encoding="utf-8")
+          repls4 = [
+              (
+                  'ConsoleToggleButton("AUTO-AI", "Ganti lagu", ai.autoAiEnabled, StudioColors.BlendMint, Modifier.weight(1f))',
+                  'ConsoleToggleButton("AUTO-AI", ai.autoAiEnabled, StudioColors.BlendMint, Modifier.weight(1f), "Ganti lagu")',
+              ),
+              (
+                  'ConsoleToggleButton("AUTO-APPLY", "Pasang langsung", ai.autoApplyAi, StudioColors.DeckACyan, Modifier.weight(1f))',
+                  'ConsoleToggleButton("AUTO-APPLY", ai.autoApplyAi, StudioColors.DeckACyan, Modifier.weight(1f), "Pasang langsung")',
+              ),
+              (
+                  'ConsoleToggleButton("FAILOVER", "Cadangan", ai.autoFailover, StudioColors.AiViolet, Modifier.weight(1f))',
+                  'ConsoleToggleButton("FAILOVER", ai.autoFailover, StudioColors.AiViolet, Modifier.weight(1f), "Cadangan")',
+              ),
+          ]
+          for old, new in repls4:
+              assert old in t4, f"Tidak ditemukan di AiSettingsTab.kt: {old}"
+              t4 = t4.replace(old, new, 1)
+          p4.write_text(t4, encoding="utf-8")
+          print("[OK] AiSettingsTab.kt diperbaiki.")
+
+          # 5. Dump & perbaikan konservatif MixerViewModel.kt (baris error: 314, 352, 360, 568)
+          p5 = Path("app/src/main/java/com/sounddeckpro/mixer/vm/MixerViewModel.kt")
+          lines5 = p5.read_text(encoding="utf-8").splitlines(True)
+
+          def format_range(lines, start, end):
+              out = [f"--- MixerViewModel.kt ({start}-{end}) ---"]
+              for i in range(start - 1, min(end, len(lines))):
+                  out.append(f"{i+1:4d}\t{lines[i].rstrip(chr(10)).rstrip(chr(13))}")
+              return "\n".join(out)
+
+          dump = "\n\n".join([
+              format_range(lines5, 308, 322),
+              format_range(lines5, 345, 366),
+              format_range(lines5, 558, 576),
+          ])
+          print(dump)
+          write_summary("MixerViewModel.kt (Asli)", dump)
+
+          def safe_escape_inner_quotes(val):
+              depth = 0
+              i = 0
+              q_outside = []
+              while i < len(val):
+                  if val[i:i+2] == "${":
+                      depth += 1
+                      i += 2
+                      continue
+                  if depth > 0 and val[i] == "{":
+                      depth += 1
+                  elif depth > 0 and val[i] == "}":
+                      depth -= 1
+                  elif depth == 0 and val[i] == '"' and (i == 0 or val[i - 1] != '\\'):
+                      q_outside.append(i)
+                  i += 1
+              if len(q_outside) >= 4 and len(q_outside) % 2 == 0:
+                  chars = list(val)
+                  for p in q_outside[1:-1]:
+                      chars[p] = '\\"'
+                  return "".join(chars), True
+              return val, False
+
+          def patch_single_arg_inner_quotes(line):
+              parts = re.split(r'(?<=")(\s*,\s*(?=[A-Za-z_][A-Za-z0-9_]*\s*=))', line)
+              parts_new = []
+              changed = False
+              for seg in parts:
+                  m = re.search(r'=\s*(".*")', seg)
+                  if not m:
+                      parts_new.append(seg)
+                      continue
+                  val = m.group(1)
+                  if re.search(r'"\s*\+|\+\s*"|"\s*,\s*"|"\s*==|==\s*"|"\s*!=|!=\s*"', val):
+                      parts_new.append(seg)
+                      continue
+                  new_val, did = safe_escape_inner_quotes(val)
+                  if did:
+                      seg = seg[:m.start(1)] + new_val + seg[m.end(1):]
+                      changed = True
+                  parts_new.append(seg)
+              return "".join(parts_new), changed
+
+          vm_changed = False
+          vm_log = []
+          for ln in (314, 352, 360, 568):
+              idx = ln - 1
+              if idx < len(lines5):
+                  new_line, did = patch_single_arg_inner_quotes(lines5[idx])
+                  if did:
+                      vm_log.append(f"Baris {ln} BEFORE: {lines5[idx].rstrip()}")
+                      vm_log.append(f"Baris {ln} AFTER : {new_line.rstrip()}")
+                      lines5[idx] = new_line
+                      vm_changed = True
+
+          if vm_changed:
+              p5.write_text("".join(lines5), encoding="utf-8")
+              msg = "\n".join(vm_log)
+              print("[AUTO-PATCH] MixerViewModel.kt:\n" + msg)
+              write_summary("MixerViewModel.kt (Auto-Patch)", msg)
+          else:
+              print("[INFO] MixerViewModel.kt tidak diubah otomatis.")
+          PYEOF
+
       - name: Set up Gradle 8.7
         uses: gradle/actions/setup-gradle@v4
         with:
@@ -111,54 +275,6 @@ jobs:
             exit 1
           fi
           echo "Static sanity check lulus."
-
-      - name: Print Remaining 2 Files & Check DynamicsProcessing API
-        working-directory: ${{ steps.find_project.outputs.project_dir }}
-        shell: bash
-        run: |
-          if [ -z "$ANDROID_HOME" ]; then
-            export ANDROID_HOME="$ANDROID_SDK_ROOT"
-          fi
-          OUT_FILE="/tmp/missing_lines.txt"
-          {
-            echo "=== DynamicsProcessing InputGain (SDK 34 android.jar) ==="
-            javap -cp "$ANDROID_HOME/platforms/android-34/android.jar" android.media.audiofx.DynamicsProcessing | grep -i "inputgain" || echo "Tidak ditemukan"
-
-            echo ""
-            echo "=== AiSettingsTab.kt (210-238) ==="
-            nl -ba app/src/main/java/com/sounddeckpro/mixer/ui/tabs/AiSettingsTab.kt | sed -n '210,238p'
-
-            echo ""
-            echo "=== Definisi Composable di baris 220-221 ==="
-            sed -n '220,221p' app/src/main/java/com/sounddeckpro/mixer/ui/tabs/AiSettingsTab.kt | grep -oE '[A-Z][A-Za-z0-9_]*[[:space:]]*\(' | tr -d ' (' | sort -u | while read -r FN; do
-              if [ -n "$FN" ]; then
-                grep -rn -A 12 -E "fun[[:space:]]+${FN}[[:space:]]*\(" app/src/main/java/ || true
-              fi
-            done | head -n 40
-
-            echo ""
-            echo "=== MixerViewModel.kt (308-322) ==="
-            nl -ba app/src/main/java/com/sounddeckpro/mixer/vm/MixerViewModel.kt | sed -n '308,322p'
-
-            echo ""
-            echo "=== MixerViewModel.kt (345-366) ==="
-            nl -ba app/src/main/java/com/sounddeckpro/mixer/vm/MixerViewModel.kt | sed -n '345,366p'
-
-            echo ""
-            echo "=== MixerViewModel.kt (558-576) ==="
-            nl -ba app/src/main/java/com/sounddeckpro/mixer/vm/MixerViewModel.kt | sed -n '558,576p'
-          } > "$OUT_FILE"
-
-          cat "$OUT_FILE"
-
-          {
-            echo "### Sisa Baris Error & Signature SDK 34"
-            echo '```text'
-            cat "$OUT_FILE"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          exit 1
 
       - name: Build Debug APK
         working-directory: ${{ steps.find_project.outputs.project_dir }}
