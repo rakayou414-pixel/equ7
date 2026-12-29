@@ -102,7 +102,7 @@ jobs:
 
           echo "sdk.dir=$SDK_ROOT" > "$PROJECT_DIR/local.properties"
 
-      - name: Auto-patch Kotlin syntax and DynamicsProcessing API
+      - name: Patch Kotlin JSON quotes and DynamicsProcessing API
         shell: bash
         env:
           PROJECT_DIR: ${{ steps.prepare.outputs.project_dir }}
@@ -110,12 +110,11 @@ jobs:
           set -euo pipefail
 
           cat <<'PY' > /tmp/auto_patch.py
-          import os, re, subprocess
+          import os, re
 
           project_dir = os.environ["PROJECT_DIR"]
-          android_home = os.environ.get("ANDROID_HOME", "/usr/local/lib/android/sdk")
-          android_jar = os.path.join(android_home, "platforms", "android-34", "android.jar")
 
+          # 1. Fix JSON quote escaping in AiMasteringEngine.kt line 215
           def fix_json_quotes_on_line(line: str):
               has_nl = line.endswith("\n")
               eol = "\r\n" if line.endswith("\r\n") else ("\n" if has_nl else "")
@@ -198,66 +197,86 @@ jobs:
               with open(ai_file, "r", encoding="utf-8", errors="replace") as f:
                   lines = f.readlines()
               if len(lines) >= 215:
-                  print("AiMasteringEngine.kt:215 BEFORE:", lines[214].rstrip())
                   fixed, changed = fix_json_quotes_on_line(lines[214])
                   if changed:
                       lines[214] = fixed
                       with open(ai_file, "w", encoding="utf-8") as f:
                           f.writelines(lines)
-                      print("AiMasteringEngine.kt:215 AFTER :", lines[214].rstrip())
+                      print("Patched AiMasteringEngine.kt:215 ->", lines[214].rstrip())
                   else:
-                      print("AiMasteringEngine.kt:215 unchanged.")
+                      print("AiMasteringEngine.kt:215 already valid.")
 
-          def javap_input_gain(cls_name: str):
-              if not os.path.isfile(android_jar):
-                  return []
-              res = subprocess.run(
-                  ["javap", "-cp", android_jar, cls_name],
-                  capture_output=True, text=True
-              )
-              if res.returncode != 0:
-                  return []
-              return [l.strip() for l in res.stdout.splitlines() if "inputgain" in l.lower()]
-
-          dp_classes = [
-              "android.media.audiofx.DynamicsProcessing",
-              "android.media.audiofx.DynamicsProcessing$Config",
-              "android.media.audiofx.DynamicsProcessing$Config$Builder",
-              "android.media.audiofx.DynamicsProcessing$Channel",
-          ]
-          api_map = {c: javap_input_gain(c) for c in dp_classes}
-          print("=== SDK 34 DynamicsProcessing inputGain methods ===")
-          for c, methods in api_map.items():
-              print(f"[{c}]")
-              for m in methods:
-                  print(" ", m)
-
-          dp_sigs = "\n".join(api_map["android.media.audiofx.DynamicsProcessing"])
-          all_sigs = "\n".join("\n".join(v) for v in api_map.values())
-
+          # 2. Fix DynamicsProcessing setter name on SDK 34:
+          #    DynamicsProcessing uses setInputGainbyChannel(int, float) (no "Index")
+          #    while DynamicsProcessing.Config/Builder uses setInputGainByChannelIndex(int, float).
           audio_file = os.path.join(
               project_dir, "app", "src", "main", "java",
               "com", "sounddeckpro", "mixer", "audio", "AudioEngineManager.kt"
           )
           if os.path.isfile(audio_file):
               with open(audio_file, "r", encoding="utf-8", errors="replace") as f:
-                  alines = f.readlines()
+                  content = f.read()
 
-              has_dp_lower = "setInputGainbyChannelIndex(" in dp_sigs
-              has_dp_upper = "setInputGainByChannelIndex(" in dp_sigs
-              has_any_upper = "setInputGainByChannelIndex(" in all_sigs
+              new_content, count = re.subn(
+                  r'\bdp(\??\.\s*)setInputGain[Bb]yChannelIndex\(',
+                  r'dp\1setInputGainbyChannel(',
+                  content
+              )
+              if count > 0:
+                  with open(audio_file, "w", encoding="utf-8") as f:
+                      f.write(new_content)
+                  print(f"Patched AudioEngineManager.kt: {count} call(s) -> setInputGainbyChannel(")
+              else:
+                  print("AudioEngineManager.kt: no matching dp.setInputGain*yChannelIndex calls found.")
+          PY
 
-              patched = []
-              if not has_dp_lower and has_dp_upper:
-                  for i, l in enumerate(alines):
-                      if "setInputGainbyChannelIndex(" in l:
-                          alines[i] = l.replace("setInputGainbyChannelIndex(", "setInputGainByChannelIndex(")
-                          patched.append(i + 1)
-              elif has_any_upper:
-                  for i, l in enumerate(alines):
-                      if "setInputGainbyChannelIndex(" in l:
-                          if re.search(r'\b(config|cfg|builder|dpConfig|dpBuilder)\??\.\s*setInputGainbyChannelIndex\(', l, re.I):
-                              alines[i] = l.replace("setInputGainbyChannelIndex(", "setInputGainByChannelIndex(")
+          python3 /tmp/auto_patch.py
+
+      - name: Setup Gradle if wrapper is missing
+        if: steps.prepare.outputs.has_gradlew == 'false'
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Build Debug APK
+        shell: bash
+        working-directory: ${{ steps.prepare.outputs.project_dir }}
+        env:
+          HAS_GRADLEW: ${{ steps.prepare.outputs.has_gradlew }}
+        run: |
+          set -euo pipefail
+
+          if [ "$HAS_GRADLEW" = "true" ]; then
+            ./gradlew assembleDebug --no-daemon
+          else
+            gradle assembleDebug --no-daemon
+          fi
+
+      - name: Locate generated APK
+        id: find_apk
+        shell: bash
+        env:
+          PROJECT_DIR: ${{ steps.prepare.outputs.project_dir }}
+        run: |
+          set -euo pipefail
+
+          APK_PATH="$(find "$PROJECT_DIR" -path "*/build/outputs/apk/debug/*.apk" -type f | head -n 1 || true)"
+
+          if [ -z "$APK_PATH" ]; then
+            echo "ERROR: File APK debug tidak ditemukan setelah build."
+            exit 1
+          fi
+
+          echo "Found APK: $APK_PATH"
+          echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SoundDeck-Pro-Ultimate-Debug-APK
+          path: ${{ steps.find_apk.outputs.apk_path }}
+          if-no-files-found: error
+] = l.replace("setInputGainbyChannelIndex(", "setInputGainByChannelIndex(")
                               patched.append(i + 1)
 
               if patched:
