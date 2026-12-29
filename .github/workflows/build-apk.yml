@@ -102,19 +102,41 @@ jobs:
 
           echo "sdk.dir=$SDK_ROOT" > "$PROJECT_DIR/local.properties"
 
-      - name: Fix DynamicsProcessing API casing
+      - name: Inspect failing lines and SDK 34 API
         shell: bash
         env:
           PROJECT_DIR: ${{ steps.prepare.outputs.project_dir }}
         run: |
           set -euo pipefail
 
-          while IFS= read -r -d '' file; do
-            sed -i \
-              -e 's/setInputGainByChannelIndex(/setInputGainbyChannelIndex(/g' \
-              -e 's/getInputGainbyChannelIndex(/getInputGainByChannelIndex(/g' \
-              "$file"
-          done < <(find "$PROJECT_DIR" -not -path "*/build/*" -not -path "*/.gradle/*" -type f \( -name "*.kt" -o -name "*.java" \) -print0)
+          AI_FILE="$PROJECT_DIR/app/src/main/java/com/sounddeckpro/mixer/ai/AiMasteringEngine.kt"
+          AUDIO_FILE="$PROJECT_DIR/app/src/main/java/com/sounddeckpro/mixer/audio/AudioEngineManager.kt"
+          ANDROID_JAR="$ANDROID_HOME/platforms/android-34/android.jar"
+
+          echo "=== AiMasteringEngine.kt (210-220) ==="
+          if [ -f "$AI_FILE" ]; then
+            nl -ba "$AI_FILE" | sed -n '210,220p'
+          else
+            echo "File not found: $AI_FILE"
+          fi
+
+          echo "=== AudioEngineManager.kt (325-338) ==="
+          if [ -f "$AUDIO_FILE" ]; then
+            nl -ba "$AUDIO_FILE" | sed -n '325,338p'
+            echo "=== AudioEngineManager.kt (452-465) ==="
+            nl -ba "$AUDIO_FILE" | sed -n '452,465p'
+          else
+            echo "File not found: $AUDIO_FILE"
+          fi
+
+          echo "=== SDK 34 DynamicsProcessing methods ==="
+          if command -v javap >/dev/null 2>&1 && [ -f "$ANDROID_JAR" ]; then
+            javap -cp "$ANDROID_JAR" android.media.audiofx.DynamicsProcessing | grep -i "inputgain" || true
+            echo "--- Config ---"
+            javap -cp "$ANDROID_JAR" 'android.media.audiofx.DynamicsProcessing$Config' | grep -i "inputgain" || true
+            echo "--- Channel ---"
+            javap -cp "$ANDROID_JAR" 'android.media.audiofx.DynamicsProcessing$Channel' | grep -i "inputgain" || true
+          fi
 
       - name: Setup Gradle if wrapper is missing
         if: steps.prepare.outputs.has_gradlew == 'false'
@@ -131,9 +153,9 @@ jobs:
           set -euo pipefail
 
           if [ "$HAS_GRADLEW" = "true" ]; then
-            ./gradlew assembleDebug --no-daemon --stacktrace
+            ./gradlew assembleDebug --no-daemon
           else
-            gradle assembleDebug --no-daemon --stacktrace
+            gradle assembleDebug --no-daemon
           fi
 
       - name: Locate generated APK
