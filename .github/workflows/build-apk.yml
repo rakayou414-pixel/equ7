@@ -2,172 +2,161 @@ name: Build SoundDeck Pro Ultimate APK
 
 on:
   push:
-    branches: [ main, master ]
-  pull_request:
-    branches: [ main, master ]
+    branches:
+      - main
+      - master
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  build-debug-apk:
+  build:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
 
     steps:
-      - name: Checkout Repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract ZIP & Locate Android Project Directory
-        id: locate
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Prepare project files
+        id: prepare
         shell: bash
         run: |
-          SETTINGS_FILE=$(find . -not -path './.git/*' -name "settings.gradle.kts" | head -n 1)
-          if [ -z "$SETTINGS_FILE" ]; then
-            SETTINGS_FILE=$(find . -not -path './.git/*' -name "settings.gradle" | head -n 1)
-          fi
+          set -euo pipefail
+
+          find_project() {
+            find . -maxdepth 4 \
+              -not -path "./.git/*" \
+              -not -path "./_extracted/*" \
+              \( -name "settings.gradle.kts" -o -name "settings.gradle" \) \
+              | head -n 1
+          }
+
+          SETTINGS_FILE="$(find_project || true)"
 
           if [ -z "$SETTINGS_FILE" ]; then
-            echo "settings.gradle.kts belum ada di luar, mencari dan mengekstrak file .zip..."
-            command -v unzip >/dev/null || (sudo apt-get update && sudo apt-get install -y unzip)
-            mkdir -p _extracted_project
-            ZIP_COUNT=0
-
-            while IFS= read -r -d '' ZIP_FILE; do
-              ZIP_COUNT=$((ZIP_COUNT + 1))
-              TARGET_DIR="_extracted_project/zip_${ZIP_COUNT}"
-              mkdir -p "$TARGET_DIR"
-              echo "Mengekstrak: $ZIP_FILE -> $TARGET_DIR"
-              if ! unzip -o -q "$ZIP_FILE" -d "$TARGET_DIR"; then
-                echo "Peringatan saat mengekstrak $ZIP_FILE, lanjut memeriksa isi..."
-              fi
-            done < <(find . -not -path './.git/*' -not -path './_extracted_project/*' -iname "*.zip" -print0)
-
-            echo "Total file .zip ditemukan: $ZIP_COUNT"
-            SETTINGS_FILE=$(find ./_extracted_project -name "settings.gradle.kts" | head -n 1)
-            if [ -z "$SETTINGS_FILE" ]; then
-              SETTINGS_FILE=$(find ./_extracted_project -name "settings.gradle" | head -n 1)
+            ZIP_FILE="$(find . -maxdepth 2 -not -path "./.git/*" -type f -name "*.zip" | head -n 1 || true)"
+            if [ -n "$ZIP_FILE" ]; then
+              echo "Extracting ZIP: $ZIP_FILE"
+              rm -rf _extracted
+              mkdir -p _extracted
+              unzip -oq "$ZIP_FILE" -d _extracted
+              SETTINGS_FILE="$(find _extracted -maxdepth 4 \( -name "settings.gradle.kts" -o -name "settings.gradle" \) | head -n 1 || true)"
             fi
           fi
 
           if [ -z "$SETTINGS_FILE" ]; then
-            echo "ERROR: settings.gradle.kts maupun settings.gradle tetap tidak ditemukan!"
-            echo "=== Daftar file di repository / hasil ekstrak ==="
-            find . -maxdepth 5 -not -path './.git/*' | sort
+            echo "ERROR: File settings.gradle atau settings.gradle.kts tidak ditemukan."
+            find . -maxdepth 3 -not -path "./.git/*"
             exit 1
           fi
 
-          PROJECT_DIR=$(dirname "$SETTINGS_FILE")
-          PROJECT_DIR="${PROJECT_DIR#./}"
+          PROJECT_DIR="$(cd "$(dirname "$SETTINGS_FILE")" && pwd)"
+          echo "Detected project directory: $PROJECT_DIR"
           echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
-          echo "Ditemukan project di: $PROJECT_DIR (dari $SETTINGS_FILE)"
 
-      - name: Setup JDK 17 (Temurin)
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '17'
+          if [ -f "$PROJECT_DIR/gradlew" ] && [ -f "$PROJECT_DIR/gradle/wrapper/gradle-wrapper.jar" ]; then
+            sed -i 's/\r$//' "$PROJECT_DIR/gradlew"
+            chmod +x "$PROJECT_DIR/gradlew"
+            echo "has_gradlew=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_gradlew=false" >> "$GITHUB_OUTPUT"
+          fi
 
-      - name: Setup Android SDK 34 & Accept Licenses
+      - name: Setup Android SDK 34
         shell: bash
+        env:
+          PROJECT_DIR: ${{ steps.prepare.outputs.project_dir }}
         run: |
+          set -euo pipefail
+
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
 
-          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -path "*/bin/sdkmanager" 2>/dev/null | sort -V | tail -n 1)
-          if [ -z "$SDKMANAGER" ]; then
-            SDKMANAGER=$(command -v sdkmanager || true)
+          SDKMANAGER=""
+          if command -v sdkmanager >/dev/null 2>&1; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          elif [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          else
+            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -type f -name sdkmanager 2>/dev/null | head -n 1 || true)"
           fi
+
           if [ -z "$SDKMANAGER" ]; then
             echo "ERROR: sdkmanager tidak ditemukan di $SDK_ROOT"
             exit 1
           fi
 
-          echo "Menggunakan sdkmanager: $SDKMANAGER"
-          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
-          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
-
-          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
+          echo "Using sdkmanager: $SDKMANAGER"
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
+          set -o pipefail
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
 
-      - name: Setup Gradle 8.7
+          echo "sdk.dir=$SDK_ROOT" > "$PROJECT_DIR/local.properties"
+
+      - name: Fix DynamicsProcessing API casing
+        shell: bash
+        env:
+          PROJECT_DIR: ${{ steps.prepare.outputs.project_dir }}
+        run: |
+          set -euo pipefail
+
+          while IFS= read -r -d '' file; do
+            sed -i \
+              -e 's/setInputGainByChannelIndex(/setInputGainbyChannelIndex(/g' \
+              -e 's/getInputGainbyChannelIndex(/getInputGainByChannelIndex(/g' \
+              "$file"
+          done < <(find "$PROJECT_DIR" -not -path "*/build/*" -not -path "*/.gradle/*" -type f \( -name "*.kt" -o -name "*.java" \) -print0)
+
+      - name: Setup Gradle if wrapper is missing
+        if: steps.prepare.outputs.has_gradlew == 'false'
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.7'
-
-      - name: Ensure Gradle Wrapper Permissions (Optional)
-        working-directory: ${{ steps.locate.outputs.project_dir }}
-        run: |
-          if [ -f "./gradlew" ]; then
-            chmod +x ./gradlew
-          fi
-
-      - name: Patch AudioEngineManager (setInputGainbyChannel)
-        working-directory: ${{ steps.locate.outputs.project_dir }}
-        shell: bash
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-
-          p = Path("app/src/main/java/com/sounddeckpro/mixer/audio/AudioEngineManager.kt")
-          if not p.exists():
-              print(f"File tidak ditemukan: {p}")
-          else:
-              text = p.read_text(encoding="utf-8")
-              updated = text
-              for old in (
-                  "dp.setInputGainbyChannelIndex(",
-                  "dp.setInputGainByChannelIndex(",
-              ):
-                  if old in updated:
-                      count = updated.count(old)
-                      updated = updated.replace(old, "dp.setInputGainbyChannel(")
-                      print(f"Mengganti {count}x '{old}' -> 'dp.setInputGainbyChannel('")
-              if updated != text:
-                  p.write_text(updated, encoding="utf-8")
-                  print("Patch AudioEngineManager.kt berhasil diterapkan.")
-              else:
-                  print("Tidak ada pemanggilan yang perlu diubah.")
-
-              print("=== Baris 385-391 sesudah patch ===")
-              for i, line in enumerate(updated.splitlines(), start=1):
-                  if 385 <= i <= 391:
-                      print(f"{i}: {line}")
-          PY
-
-          echo "=== Cek sisa setInputGainbyChannelIndex di seluruh proyek ==="
-          grep -rn "setInputGainbyChannelIndex" app/src || echo "Aman: tidak ada sisa setInputGainbyChannelIndex."
+          gradle-version: "8.7"
 
       - name: Build Debug APK
-        working-directory: ${{ steps.locate.outputs.project_dir }}
         shell: bash
+        working-directory: ${{ steps.prepare.outputs.project_dir }}
+        env:
+          HAS_GRADLEW: ${{ steps.prepare.outputs.has_gradlew }}
         run: |
-          set -o pipefail
-          if ! gradle assembleDebug --no-daemon 2>&1 | tee /tmp/build.log; then
-            echo ""
-            echo "=== RINGKASAN ERROR ==="
-            grep -nE "^(e: |FAILURE:|> Task .* FAILED|ERROR:)" /tmp/build.log || tail -n 60 /tmp/build.log
+          set -euo pipefail
+
+          if [ "$HAS_GRADLEW" = "true" ]; then
+            ./gradlew assembleDebug --no-daemon --stacktrace
+          else
+            gradle assembleDebug --no-daemon --stacktrace
+          fi
+
+      - name: Locate generated APK
+        id: find_apk
+        shell: bash
+        env:
+          PROJECT_DIR: ${{ steps.prepare.outputs.project_dir }}
+        run: |
+          set -euo pipefail
+
+          APK_PATH="$(find "$PROJECT_DIR" -path "*/build/outputs/apk/debug/*.apk" -type f | head -n 1 || true)"
+
+          if [ -z "$APK_PATH" ]; then
+            echo "ERROR: File APK debug tidak ditemukan setelah build."
             exit 1
           fi
 
-      - name: Prepare Clean APK Artifact
-        working-directory: ${{ steps.locate.outputs.project_dir }}
-        run: |
-          APK_SOURCE=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
-          if [ -z "$APK_SOURCE" ]; then
-            echo "ERROR: File APK debug tidak ditemukan!"
-            exit 1
-          fi
-          mkdir -p out_apk
-          cp "$APK_SOURCE" out_apk/SoundDeckProUltimate-v9-debug.apk
-          ls -lh out_apk/SoundDeckProUltimate-v9-debug.apk
+          echo "Found APK: $APK_PATH"
+          echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
 
-      - name: Upload Debug APK Artifact
+      - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SoundDeckProUltimate-v9-debug-apk
-          path: ${{ steps.locate.outputs.project_dir }}/out_apk/SoundDeckProUltimate-v9-debug.apk
+          name: SoundDeck-Pro-Ultimate-Debug-APK
+          path: ${{ steps.find_apk.outputs.apk_path }}
           if-no-files-found: error
-          retention-days: 30
