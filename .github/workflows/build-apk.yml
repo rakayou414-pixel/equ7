@@ -19,17 +19,49 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Locate Android Project Directory
+      - name: Extract ZIP & Locate Android Project Directory
         id: locate
+        shell: bash
         run: |
-          SETTINGS_FILE=$(find . -maxdepth 4 -name "settings.gradle.kts" | head -n 1)
+          SETTINGS_FILE=$(find . -not -path './.git/*' -name "settings.gradle.kts" | head -n 1)
           if [ -z "$SETTINGS_FILE" ]; then
-            echo "ERROR: settings.gradle.kts tidak ditemukan di repository!"
+            SETTINGS_FILE=$(find . -not -path './.git/*' -name "settings.gradle" | head -n 1)
+          fi
+
+          if [ -z "$SETTINGS_FILE" ]; then
+            echo "settings.gradle.kts belum ada di luar, mencari dan mengekstrak file .zip..."
+            command -v unzip >/dev/null || (sudo apt-get update && sudo apt-get install -y unzip)
+            mkdir -p _extracted_project
+            ZIP_COUNT=0
+
+            while IFS= read -r -d '' ZIP_FILE; do
+              ZIP_COUNT=$((ZIP_COUNT + 1))
+              TARGET_DIR="_extracted_project/zip_${ZIP_COUNT}"
+              mkdir -p "$TARGET_DIR"
+              echo "Mengekstrak: $ZIP_FILE -> $TARGET_DIR"
+              if ! unzip -o -q "$ZIP_FILE" -d "$TARGET_DIR"; then
+                echo "Peringatan saat mengekstrak $ZIP_FILE, lanjut memeriksa isi..."
+              fi
+            done < <(find . -not -path './.git/*' -not -path './_extracted_project/*' -iname "*.zip" -print0)
+
+            echo "Total file .zip ditemukan: $ZIP_COUNT"
+            SETTINGS_FILE=$(find ./_extracted_project -name "settings.gradle.kts" | head -n 1)
+            if [ -z "$SETTINGS_FILE" ]; then
+              SETTINGS_FILE=$(find ./_extracted_project -name "settings.gradle" | head -n 1)
+            fi
+          fi
+
+          if [ -z "$SETTINGS_FILE" ]; then
+            echo "ERROR: settings.gradle.kts maupun settings.gradle tetap tidak ditemukan!"
+            echo "=== Daftar file di repository / hasil ekstrak ==="
+            find . -maxdepth 5 -not -path './.git/*' | sort
             exit 1
           fi
+
           PROJECT_DIR=$(dirname "$SETTINGS_FILE")
+          PROJECT_DIR="${PROJECT_DIR#./}"
           echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
-          echo "Ditemukan project di: $PROJECT_DIR"
+          echo "Ditemukan project di: $PROJECT_DIR (dari $SETTINGS_FILE)"
 
       - name: Setup JDK 17 (Temurin)
         uses: actions/setup-java@v4
