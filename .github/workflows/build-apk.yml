@@ -2,228 +2,86 @@ name: Build SoundDeck Pro Ultimate APK
 
 on:
   push:
-    branches: [ "main", "master" ]
+    branches: [ main, master ]
   pull_request:
-    branches: [ "main", "master" ]
+    branches: [ main, master ]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  build:
-    name: Build Debug APK
+  build-debug-apk:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
 
     steps:
-      - name: Checkout repository
+      - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          java-version: '17'
-          distribution: 'temurin'
-
-      - name: Extract ZIP & Find Gradle Project Directory
-        id: find_project
-        shell: bash
+      - name: Locate Android Project Directory
+        id: locate
         run: |
-          SETTINGS_FILE=$(find . -maxdepth 5 \( -name "settings.gradle" -o -name "settings.gradle.kts" \) -not -path "*/.*" | awk -F/ '{print NF, $0}' | sort -n | sed -n '1p' | cut -d' ' -f2-)
-
+          SETTINGS_FILE=$(find . -maxdepth 4 -name "settings.gradle.kts" | head -n 1)
           if [ -z "$SETTINGS_FILE" ]; then
-            ZIP_PATH=""
-            if [ -f "./ultimate-v8.zip" ]; then
-              ZIP_PATH="./ultimate-v8.zip"
-            else
-              ZIP_PATH=$(find . -maxdepth 2 -name "*.zip" -not -path "./.git/*" | head -n 1)
-            fi
-
-            if [ -n "$ZIP_PATH" ]; then
-              echo "Ditemukan $ZIP_PATH, mengekstrak ke folder _extracted..."
-              rm -rf _extracted
-              mkdir -p _extracted
-              if unzip -oq "$ZIP_PATH" -d _extracted; then
-                echo "Ekstrak selesai."
-              else
-                RC=$?
-                if [ "$RC" -eq 1 ]; then
-                  echo "Ekstrak selesai dengan warning ringan (exit code 1), melanjutkan..."
-                else
-                  echo "::error::Gagal mengekstrak $ZIP_PATH (exit code$RC)."
-                  exit "$RC"
-                fi
-              fi
-            fi
-
-            SETTINGS_FILE=$(find . -maxdepth 5 \( -name "settings.gradle" -o -name "settings.gradle.kts" \) -not -path "*/.*" | awk -F/ '{print NF, $0}' | sort -n | sed -n '1p' | cut -d' ' -f2-)
-          fi
-
-          if [ -z "$SETTINGS_FILE" ]; then
-            echo "::error::File settings.gradle atau settings.gradle.kts tidak ditemukan."
-            echo "Struktur file saat ini:"
-            find . -maxdepth 4 -not -path "./.git/*"
+            echo "ERROR: settings.gradle.kts tidak ditemukan di repository!"
             exit 1
           fi
-
           PROJECT_DIR=$(dirname "$SETTINGS_FILE")
-          PROJECT_DIR="${PROJECT_DIR#./}"
-          echo "Proyek Gradle ditemukan di: $PROJECT_DIR ($SETTINGS_FILE)"
           echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          echo "Ditemukan project di: $PROJECT_DIR"
 
-          if [ -f "$PROJECT_DIR/gradlew" ] && [ -f "$PROJECT_DIR/gradle/wrapper/gradle-wrapper.jar" ]; then
-            echo "has_gradlew=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "has_gradlew=false" >> "$GITHUB_OUTPUT"
+      - name: Setup JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK Platform 34
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Licenses & Install SDK 34 Components
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Setup Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Ensure Gradle Wrapper Permissions (Optional)
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        run: |
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
           fi
 
-      - name: Auto-Patch Kotlin Errors
-        working-directory: ${{ steps.find_project.outputs.project_dir }}
-        shell: bash
+      - name: Build Debug APK
+        working-directory: ${{ steps.locate.outputs.project_dir }}
         run: |
-          python3 - <<'PYEOF'
-          from pathlib import Path
-          import os
-          import re
+          gradle assembleDebug --no-daemon --stacktrace
 
-          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+      - name: Prepare Clean APK Artifact
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        run: |
+          APK_SOURCE=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
+          if [ -z "$APK_SOURCE" ]; then
+            echo "ERROR: File APK debug tidak ditemukan!"
+            exit 1
+          fi
+          mkdir -p out_apk
+          cp "$APK_SOURCE" out_apk/SoundDeckProUltimate-v9-debug.apk
+          ls -lh out_apk/SoundDeckProUltimate-v9-debug.apk
 
-          def write_summary(title, content):
-              if summary_path:
-                  with open(summary_path, "a", encoding="utf-8") as sf:
-                      sf.write(f"### {title}\n```text\n{content}\n```\n\n")
-
-          # 1. Fix AiMixAdvisor.kt
-          p1 = Path("app/src/main/java/com/sounddeckpro/mixer/ai/AiMixAdvisor.kt")
-          t1 = p1.read_text(encoding="utf-8")
-
-          old_255 = '"Perintah khusus user: "$userCommand""'
-          new_255 = r'"Perintah khusus user: \"$userCommand\""'
-          assert old_255 in t1, "Baris 255 AiMixAdvisor.kt tidak cocok"
-          t1 = t1.replace(old_255, new_255, 1)
-
-          old_277 = '"{"presetName":"nama singkat","moodTag":"genre/karakter","summary":"penjelasan singkat bahasa Indonesia","eqBandsDb":[0,0,0,0,0,0,0,0,0,0],"preAmpDb":0,"bassDb":0,"midDb":0,"trebleDb":0,"subBassDb":0,"punchDb":0,"warmthDb":0,"presenceDb":0,"clarityDb":0,"airDb":0,"harmonicDrive":0,"bassBoostStrength":0,"stereoWidthPercent":0,"spatialDepthPercent":0,"loudnessPercent":0,"volumeBoostDb":0,"lowCutHz":0,"compressorThresholdDb":-18,"compressorRatio":2.8,"limiterCeilingDb":-1.8,"reverbMode":"OFF","riskFlags":[]}"'
-          new_277 = '"' + old_277[1:-1].replace('"', r'\"') + '"'
-          assert old_277 in t1, "Baris 277 AiMixAdvisor.kt tidak cocok"
-          t1 = t1.replace(old_277, new_277, 1)
-
-          t1 = t1.replace('.joinToString("\r\n")', '.joinToString("\\n")')
-          t1 = t1.replace('.joinToString("\n")', '.joinToString("\\n")')
-          p1.write_text(t1, encoding="utf-8")
-          print("[OK] AiMixAdvisor.kt diperbaiki.")
-
-          # 2. Fix AudioDspEngine.kt (API resmi SDK 34: setInputGainbyChannel)
-          p2 = Path("app/src/main/java/com/sounddeckpro/mixer/dsp/AudioDspEngine.kt")
-          t2 = p2.read_text(encoding="utf-8")
-          c2 = t2.count("setInputGainbyChannelIndex(")
-          assert c2 > 0, "setInputGainbyChannelIndex tidak ditemukan di AudioDspEngine.kt"
-          t2 = t2.replace("setInputGainbyChannelIndex(", "setInputGainbyChannel(")
-          p2.write_text(t2, encoding="utf-8")
-          print(f"[OK] AudioDspEngine.kt diperbaiki ({c2}x -> setInputGainbyChannel).")
-
-          # 3. Fix MixerStateHub.kt (tambah import updateAndGet)
-          p3 = Path("app/src/main/java/com/sounddeckpro/mixer/state/MixerStateHub.kt")
-          t3 = p3.read_text(encoding="utf-8")
-          if "import kotlinx.coroutines.flow.updateAndGet" not in t3:
-              assert "import kotlinx.coroutines.flow.update" in t3, "Import update tidak ditemukan di MixerStateHub.kt"
-              t3 = t3.replace(
-                  "import kotlinx.coroutines.flow.update",
-                  "import kotlinx.coroutines.flow.update\nimport kotlinx.coroutines.flow.updateAndGet",
-                  1,
-              )
-              p3.write_text(t3, encoding="utf-8")
-              print("[OK] MixerStateHub.kt diperbaiki.")
-          else:
-              print("[SKIP] MixerStateHub.kt sudah lengkap.")
-
-          # 4. Fix AiSettingsTab.kt (urutkan parameter ConsoleToggleButton)
-          p4 = Path("app/src/main/java/com/sounddeckpro/mixer/ui/tabs/AiSettingsTab.kt")
-          t4 = p4.read_text(encoding="utf-8")
-          repls4 = [
-              (
-                  'ConsoleToggleButton("AUTO-AI", "Ganti lagu", ai.autoAiEnabled, StudioColors.BlendMint, Modifier.weight(1f))',
-                  'ConsoleToggleButton("AUTO-AI", ai.autoAiEnabled, StudioColors.BlendMint, Modifier.weight(1f), "Ganti lagu")',
-              ),
-              (
-                  'ConsoleToggleButton("AUTO-APPLY", "Pasang langsung", ai.autoApplyAi, StudioColors.DeckACyan, Modifier.weight(1f))',
-                  'ConsoleToggleButton("AUTO-APPLY", ai.autoApplyAi, StudioColors.DeckACyan, Modifier.weight(1f), "Pasang langsung")',
-              ),
-              (
-                  'ConsoleToggleButton("FAILOVER", "Cadangan", ai.autoFailover, StudioColors.AiViolet, Modifier.weight(1f))',
-                  'ConsoleToggleButton("FAILOVER", ai.autoFailover, StudioColors.AiViolet, Modifier.weight(1f), "Cadangan")',
-              ),
-          ]
-          for old, new in repls4:
-              assert old in t4, f"Tidak ditemukan di AiSettingsTab.kt: {old}"
-              t4 = t4.replace(old, new, 1)
-          p4.write_text(t4, encoding="utf-8")
-          print("[OK] AiSettingsTab.kt diperbaiki.")
-
-          # 5. Dump & perbaikan konservatif MixerViewModel.kt (baris error: 314, 352, 360, 568)
-          p5 = Path("app/src/main/java/com/sounddeckpro/mixer/vm/MixerViewModel.kt")
-          lines5 = p5.read_text(encoding="utf-8").splitlines(True)
-
-          def format_range(lines, start, end):
-              out = [f"--- MixerViewModel.kt ({start}-{end}) ---"]
-              for i in range(start - 1, min(end, len(lines))):
-                  out.append(f"{i+1:4d}\t{lines[i].rstrip(chr(10)).rstrip(chr(13))}")
-              return "\n".join(out)
-
-          dump = "\n\n".join([
-              format_range(lines5, 308, 322),
-              format_range(lines5, 345, 366),
-              format_range(lines5, 558, 576),
-          ])
-          print(dump)
-          write_summary("MixerViewModel.kt (Asli)", dump)
-
-          def safe_escape_inner_quotes(val):
-              depth = 0
-              i = 0
-              q_outside = []
-              while i < len(val):
-                  if val[i:i+2] == "${":
-                      depth += 1
-                      i += 2
-                      continue
-                  if depth > 0 and val[i] == "{":
-                      depth += 1
-                  elif depth > 0 and val[i] == "}":
-                      depth -= 1
-                  elif depth == 0 and val[i] == '"' and (i == 0 or val[i - 1] != '\\'):
-                      q_outside.append(i)
-                  i += 1
-              if len(q_outside) >= 4 and len(q_outside) % 2 == 0:
-                  chars = list(val)
-                  for p in q_outside[1:-1]:
-                      chars[p] = '\\"'
-                  return "".join(chars), True
-              return val, False
-
-          def patch_single_arg_inner_quotes(line):
-              parts = re.split(r'(?<=")(\s*,\s*(?=[A-Za-z_][A-Za-z0-9_]*\s*=))', line)
-              parts_new = []
-              changed = False
-              for seg in parts:
-                  m = re.search(r'=\s*(".*")', seg)
-                  if not m:
-                      parts_new.append(seg)
-                      continue
-                  val = m.group(1)
-                  if re.search(r'"\s*\+|\+\s*"|"\s*,\s*"|"\s*==|==\s*"|"\s*!=|!=\s*"', val):
-                      parts_new.append(seg)
-                      continue
-                  new_val, did = safe_escape_inner_quotes(val)
-                  if did:
-                      seg = seg[:m.start(1)] + new_val + seg[m.end(1):]
-                      changed = True
-                  parts_new.append(seg)
-              return "".join(parts_new), changed
-
-          vm_changed = False
-          vm_log = []
-          for ln in (314, 352, 360, 568):
-              idx = ln - 1
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SoundDeckProUltimate-v9-debug-apk
+          path: ${{ steps.locate.outputs.project_dir }}/out_apk/SoundDeckProUltimate-v9-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+            idx = ln - 1
               if idx < len(lines5):
                   new_line, did = patch_single_arg_inner_quotes(lines5[idx])
                   if did:
