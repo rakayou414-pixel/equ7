@@ -104,48 +104,41 @@ jobs:
             chmod +x ./gradlew
           fi
 
-      - name: Inspect & Patch AudioEngineManager (lines 388-389)
+      - name: Patch AudioEngineManager (setInputGainbyChannel)
         working-directory: ${{ steps.locate.outputs.project_dir }}
         shell: bash
         run: |
-          FILE="app/src/main/java/com/sounddeckpro/mixer/audio/AudioEngineManager.kt"
-          if [ ! -f "$FILE" ]; then
-            echo "File $FILE tidak ditemukan, lanjut build."
-            exit 0
-          fi
-
-          echo "=== AudioEngineManager.kt (baris 375-405) ==="
-          nl -ba "$FILE" | sed -n '375,405p'
-
-          echo "=== Method Gain/Channel di SDK 34 (android.jar) ==="
-          ANDROID_JAR="$ANDROID_HOME/platforms/android-34/android.jar"
-          for CLS in \
-            'android.media.audiofx.DynamicsProcessing' \
-            'android.media.audiofx.DynamicsProcessing$Config' \
-            'android.media.audiofx.DynamicsProcessing$Config$Builder' \
-            'android.media.audiofx.DynamicsProcessing$Channel'; do
-            echo "--- $CLS ---"
-            javap -cp "$ANDROID_JAR" "$CLS" 2>/dev/null | grep -iE "gain|channel" || true
-          done
-
           python3 - <<'PY'
           from pathlib import Path
 
           p = Path("app/src/main/java/com/sounddeckpro/mixer/audio/AudioEngineManager.kt")
-          lines = p.read_text(encoding="utf-8").splitlines(keepends=True)
-          changed = False
-          for idx in (387, 388):
-              if idx < len(lines) and "setInputGainbyChannelIndex" in lines[idx]:
-                  print(f"Baris {idx + 1} sebelum: {lines[idx].rstrip()}")
-                  lines[idx] = lines[idx].replace("setInputGainbyChannelIndex", "setInputGainByChannelIndex")
-                  print(f"Baris {idx + 1} sesudah: {lines[idx].rstrip()}")
-                  changed = True
-          if changed:
-              p.write_text("".join(lines), encoding="utf-8")
-              print("Patch baris 388-389 berhasil diterapkan.")
+          if not p.exists():
+              print(f"File tidak ditemukan: {p}")
           else:
-              print("Tidak ada perubahan pada baris 388-389.")
+              text = p.read_text(encoding="utf-8")
+              updated = text
+              for old in (
+                  "dp.setInputGainbyChannelIndex(",
+                  "dp.setInputGainByChannelIndex(",
+              ):
+                  if old in updated:
+                      count = updated.count(old)
+                      updated = updated.replace(old, "dp.setInputGainbyChannel(")
+                      print(f"Mengganti {count}x '{old}' -> 'dp.setInputGainbyChannel('")
+              if updated != text:
+                  p.write_text(updated, encoding="utf-8")
+                  print("Patch AudioEngineManager.kt berhasil diterapkan.")
+              else:
+                  print("Tidak ada pemanggilan yang perlu diubah.")
+
+              print("=== Baris 385-391 sesudah patch ===")
+              for i, line in enumerate(updated.splitlines(), start=1):
+                  if 385 <= i <= 391:
+                      print(f"{i}: {line}")
           PY
+
+          echo "=== Cek sisa setInputGainbyChannelIndex di seluruh proyek ==="
+          grep -rn "setInputGainbyChannelIndex" app/src || echo "Aman: tidak ada sisa setInputGainbyChannelIndex."
 
       - name: Build Debug APK
         working-directory: ${{ steps.locate.outputs.project_dir }}
