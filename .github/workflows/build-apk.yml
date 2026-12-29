@@ -106,8 +106,15 @@ jobs:
 
       - name: Build Debug APK
         working-directory: ${{ steps.locate.outputs.project_dir }}
+        shell: bash
         run: |
-          gradle assembleDebug --no-daemon --stacktrace
+          set -o pipefail
+          if ! gradle assembleDebug --no-daemon 2>&1 | tee /tmp/build.log; then
+            echo ""
+            echo "=== RINGKASAN ERROR ==="
+            grep -nE "^(e: |FAILURE:|> Task .* FAILED|ERROR:)" /tmp/build.log || tail -n 60 /tmp/build.log
+            exit 1
+          fi
 
       - name: Prepare Clean APK Artifact
         working-directory: ${{ steps.locate.outputs.project_dir }}
