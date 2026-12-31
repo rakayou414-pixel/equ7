@@ -1,278 +1,110 @@
-name: Build SoundDeck Pro Ultimate APK
+name: Build JasaOTP Pro APK
 
 on:
   push:
-    branches:
-      - main
-      - master
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      build_type:
+        description: 'Jenis APK yang ingin dibuild'
+        required: true
+        default: 'debug'
+        type: choice
+        options:
+          - debug
+          - release
 
 permissions:
   contents: read
 
 jobs:
   build:
+    name: Compile Android APK
     runs-on: ubuntu-latest
+    timeout-minutes: 25
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Locate Android project directory
+        id: locate
+        run: |
+          if [ -f "settings.gradle.kts" ]; then
+            PROJECT_DIR="."
+          else
+            PROJECT_DIR=$(find . -maxdepth 2 -name "settings.gradle.kts" -printf "%h\n" | head -n 1)
+          fi
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "::error::settings.gradle.kts tidak ditemukan di root maupun subfolder level 1."
+            exit 1
+          fi
+          echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          echo "Detected project directory: $PROJECT_DIR"
+
+      - name: Set up JDK 17 (Temurin)
         uses: actions/setup-java@v4
         with:
-          distribution: temurin
-          java-version: "17"
+          distribution: 'temurin'
+          java-version: '17'
 
-      - name: Prepare project files
-        id: prepare
-        shell: bash
+      - name: Ensure Android SDK 34
         run: |
-          set -euo pipefail
-
-          find_project() {
-            find . -maxdepth 4 \
-              -not -path "./.git/*" \
-              -not -path "./_extracted/*" \
-              \( -name "settings.gradle.kts" -o -name "settings.gradle" \) \
-              | head -n 1
-          }
-
-          SETTINGS_FILE="$(find_project || true)"
-
-          if [ -z "$SETTINGS_FILE" ]; then
-            ZIP_FILE="$(find . -maxdepth 2 -not -path "./.git/*" -type f -name "*.zip" | head -n 1 || true)"
-            if [ -n "$ZIP_FILE" ]; then
-              echo "Extracting ZIP: $ZIP_FILE"
-              rm -rf _extracted
-              mkdir -p _extracted
-              unzip -oq "$ZIP_FILE" -d _extracted
-              SETTINGS_FILE="$(find _extracted -maxdepth 4 \( -name "settings.gradle.kts" -o -name "settings.gradle" \) | head -n 1 || true)"
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -z "$SDK_ROOT" ]; then
+            echo "::error::ANDROID_HOME tidak ditemukan di runner."
+            exit 1
+          fi
+          echo "Android SDK: $SDK_ROOT"
+          SDKMGR=""
+          if [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMGR="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          else
+            SDKMGR=$(find "$SDK_ROOT" -maxdepth 4 -name "sdkmanager" -type f | head -n 1 || true)
+          fi
+          if [ -n "$SDKMGR" ]; then
+            yes | "$SDKMGR" --licenses > /dev/null 2>&1 || true
+            if [ ! -d "$SDK_ROOT/platforms/android-34" ] || [ ! -d "$SDK_ROOT/build-tools/34.0.0" ]; then
+              "$SDKMGR" "platforms;android-34" "build-tools;34.0.0" "platform-tools"
             fi
-          fi
-
-          if [ -z "$SETTINGS_FILE" ]; then
-            echo "ERROR: File settings.gradle atau settings.gradle.kts tidak ditemukan."
-            find . -maxdepth 3 -not -path "./.git/*"
-            exit 1
-          fi
-
-          PROJECT_DIR="$(cd "$(dirname "$SETTINGS_FILE")" && pwd)"
-          echo "Detected project directory: $PROJECT_DIR"
-          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
-
-          if [ -f "$PROJECT_DIR/gradlew" ] && [ -f "$PROJECT_DIR/gradle/wrapper/gradle-wrapper.jar" ]; then
-            sed -i 's/\r$//' "$PROJECT_DIR/gradlew"
-            chmod +x "$PROJECT_DIR/gradlew"
-            echo "has_gradlew=true" >> "$GITHUB_OUTPUT"
           else
-            echo "has_gradlew=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::sdkmanager tidak ditemukan, lanjut menggunakan SDK bawaan runner."
           fi
+          echo "sdk.dir=$SDK_ROOT" > "${{ steps.locate.outputs.dir }}/local.properties"
 
-      - name: Setup Android SDK 34
-        shell: bash
-        env:
-          PROJECT_DIR: ${{ steps.prepare.outputs.project_dir }}
-        run: |
-          set -euo pipefail
-
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-
-          SDKMANAGER=""
-          if command -v sdkmanager >/dev/null 2>&1; then
-            SDKMANAGER="$(command -v sdkmanager)"
-          elif [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
-            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-          else
-            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -type f -name sdkmanager 2>/dev/null | head -n 1 || true)"
-          fi
-
-          if [ -z "$SDKMANAGER" ]; then
-            echo "ERROR: sdkmanager tidak ditemukan di $SDK_ROOT"
-            exit 1
-          fi
-
-          echo "Using sdkmanager: $SDKMANAGER"
-          set +o pipefail
-          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
-          set -o pipefail
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
-
-          echo "sdk.dir=$SDK_ROOT" > "$PROJECT_DIR/local.properties"
-
-      - name: Patch Kotlin JSON quotes and DynamicsProcessing API
-        shell: bash
-        env:
-          PROJECT_DIR: ${{ steps.prepare.outputs.project_dir }}
-        run: |
-          set -euo pipefail
-
-          cat <<'PY' > /tmp/auto_patch.py
-          import os, re
-
-          project_dir = os.environ["PROJECT_DIR"]
-
-          # 1. Fix JSON quote escaping in AiMasteringEngine.kt line 215
-          def fix_json_quotes_on_line(line: str):
-              has_nl = line.endswith("\n")
-              eol = "\r\n" if line.endswith("\r\n") else ("\n" if has_nl else "")
-              text = line[:-len(eol)] if eol else line
-
-              if '"""' in text or "eq10" not in text:
-                  return line, False
-
-              eq_pos = text.find("eq10")
-              brace_start = text.rfind("{", 0, eq_pos)
-              if brace_start == -1:
-                  return line, False
-
-              depth = 0
-              brace_end = -1
-              for i in range(brace_start, len(text)):
-                  if text[i] == "{":
-                      depth += 1
-                  elif text[i] == "}":
-                      depth -= 1
-                      if depth == 0:
-                          brace_end = i
-                          break
-              if brace_end == -1:
-                  return line, False
-
-              prefix_zone = text[:brace_start]
-              matches = list(re.finditer(
-                  r'(?:=|append(?:Line)?\s*\(|return\s+|\+\s*|,\s*|:\s*|^\s*|\(\s*)(")',
-                  prefix_zone
-              ))
-              open_q = matches[-1].start(1) if matches else prefix_zone.rfind('"')
-              if open_q == -1:
-                  return line, False
-
-              suffix_zone = text[brace_end + 1:]
-              m_end = re.search(r'(")(?=\s*(?:\)|,|;|\+|\.|//|$))', suffix_zone)
-              if m_end:
-                  close_q = brace_end + 1 + m_end.start(1)
-              else:
-                  last_q = suffix_zone.rfind('"')
-                  if last_q == -1:
-                      return line, False
-                  close_q = brace_end + 1 + last_q
-
-              if close_q <= open_q:
-                  return line, False
-
-              inner = text[open_q + 1:close_q]
-              new_inner = []
-              i = 0
-              while i < len(inner):
-                  if inner[i] == "\\":
-                      j = i
-                      while j < len(inner) and inner[j] == "\\":
-                          j += 1
-                      if j < len(inner) and inner[j] == '"':
-                          new_inner.append('\\"')
-                          i = j + 1
-                      else:
-                          new_inner.append(inner[i:j])
-                          i = j
-                  elif inner[i] == '"':
-                      new_inner.append('\\"')
-                      i += 1
-                  else:
-                      new_inner.append(inner[i])
-                      i += 1
-
-              new_text = text[:open_q + 1] + "".join(new_inner) + text[close_q:]
-              if new_text == text:
-                  return line, False
-              return new_text + eol, True
-
-          ai_file = os.path.join(
-              project_dir, "app", "src", "main", "java",
-              "com", "sounddeckpro", "mixer", "ai", "AiMasteringEngine.kt"
-          )
-          if os.path.isfile(ai_file):
-              with open(ai_file, "r", encoding="utf-8", errors="replace") as f:
-                  lines = f.readlines()
-              if len(lines) >= 215:
-                  fixed, changed = fix_json_quotes_on_line(lines[214])
-                  if changed:
-                      lines[214] = fixed
-                      with open(ai_file, "w", encoding="utf-8") as f:
-                          f.writelines(lines)
-                      print("Patched AiMasteringEngine.kt:215 ->", lines[214].rstrip())
-                  else:
-                      print("AiMasteringEngine.kt:215 already valid.")
-
-          # 2. Fix DynamicsProcessing setter name on SDK 34:
-          #    DynamicsProcessing uses setInputGainbyChannel(int, float) (no "Index")
-          #    while DynamicsProcessing.Config/Builder uses setInputGainByChannelIndex(int, float).
-          audio_file = os.path.join(
-              project_dir, "app", "src", "main", "java",
-              "com", "sounddeckpro", "mixer", "audio", "AudioEngineManager.kt"
-          )
-          if os.path.isfile(audio_file):
-              with open(audio_file, "r", encoding="utf-8", errors="replace") as f:
-                  content = f.read()
-
-              new_content, count = re.subn(
-                  r'\bdp(\??\.\s*)setInputGain[Bb]yChannelIndex\(',
-                  r'dp\1setInputGainbyChannel(',
-                  content
-              )
-              if count > 0:
-                  with open(audio_file, "w", encoding="utf-8") as f:
-                      f.write(new_content)
-                  print(f"Patched AudioEngineManager.kt: {count} call(s) -> setInputGainbyChannel(")
-              else:
-                  print("AudioEngineManager.kt: no matching dp.setInputGain*yChannelIndex calls found.")
-          PY
-
-          python3 /tmp/auto_patch.py
-
-      - name: Setup Gradle if wrapper is missing
-        if: steps.prepare.outputs.has_gradlew == 'false'
+      - name: Set up Gradle 8.7
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.7"
+          gradle-version: '8.7'
 
-      - name: Build Debug APK
-        shell: bash
-        working-directory: ${{ steps.prepare.outputs.project_dir }}
+      - name: Build APK
+        working-directory: ${{ steps.locate.outputs.dir }}
         env:
-          HAS_GRADLEW: ${{ steps.prepare.outputs.has_gradlew }}
+          JASAOTP_API_KEY: ${{ secrets.JASAOTP_API_KEY }}
+          JASAOTP_BASE_URL: ${{ secrets.JASAOTP_BASE_URL }}
         run: |
-          set -euo pipefail
-
-          if [ "$HAS_GRADLEW" = "true" ]; then
-            ./gradlew assembleDebug --no-daemon
+          BUILD_TYPE="${{ github.event.inputs.build_type || 'debug' }}"
+          if [ "$BUILD_TYPE" = "release" ]; then
+            echo "Building Release APK (unsigned)..."
+            gradle assembleRelease --no-daemon --stacktrace
+            OUT=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+            cp "$OUT" app/build/outputs/apk/JasaOTP-Pro-release-unsigned.apk
           else
-            gradle assembleDebug --no-daemon
+            echo "Building Debug APK (siap install langsung)..."
+            gradle assembleDebug --no-daemon --stacktrace
+            cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/JasaOTP-Pro-v1.0.0.apk
           fi
 
-      - name: Locate generated APK
-        id: find_apk
-        shell: bash
-        env:
-          PROJECT_DIR: ${{ steps.prepare.outputs.project_dir }}
-        run: |
-          set -euo pipefail
+      - name: Verify APK output
+        working-directory: ${{ steps.locate.outputs.dir }}
+        run: ls -lh app/build/outputs/apk/JasaOTP-Pro-*.apk
 
-          APK_PATH="$(find "$PROJECT_DIR" -path "*/build/outputs/apk/debug/*.apk" -type f | head -n 1 || true)"
-
-          if [ -z "$APK_PATH" ]; then
-            echo "ERROR: File APK debug tidak ditemukan setelah build."
-            exit 1
-          fi
-
-          echo "Found APK: $APK_PATH"
-          echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
-
-      - name: Upload Debug APK artifact
+      - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SoundDeck-Pro-Ultimate-Debug-APK
-          path: ${{ steps.find_apk.outputs.apk_path }}
+          name: JasaOTP-Pro-APK
+          path: ${{ steps.locate.outputs.dir }}/app/build/outputs/apk/JasaOTP-Pro-*.apk
           if-no-files-found: error
+          retention-days: 30
